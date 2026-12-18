@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>TaskFlow</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--tx:#1a1d23;--mu:#6b7280;--bd:#e3e6eb;--ac:#4f46e5;--act:#fff;--hi:#dc2626;--md:#d97706;--lo:#16a34a}
+@media (prefers-color-scheme:dark){:root{--bg:#111318;--card:#1b1e25;--tx:#eceef2;--mu:#9aa1ad;--bd:#2c3039;--ac:#8b85ff;--act:#111318}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--tx);font:16px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+.wrap{max-width:640px;margin:0 auto;padding:16px}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:12px;padding:16px}
+h1{font-size:1.4rem;margin:0}
+input,select,button{font:inherit;color:var(--tx);background:var(--bg);border:1px solid var(--bd);border-radius:8px;padding:10px 12px;min-width:0}
+button{cursor:pointer}
+button.p{background:var(--ac);color:var(--act);border-color:var(--ac);font-weight:600}
+button.g{background:none;border:none;color:var(--mu);padding:6px 8px}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.row>input{flex:1 1 160px}
+.hdr{display:flex;justify-content:space-between;align-items:center;margin-bottom:14px}
+.tabs{display:flex;gap:6px;margin:14px 0}
+.tabs button{flex:1}
+.tabs button.on{background:var(--ac);color:var(--act);border-color:var(--ac)}
+.task{display:flex;gap:10px;align-items:flex-start;padding:12px 0;border-top:1px solid var(--bd)}
+.task:first-child{border-top:0}
+.task input[type=checkbox]{width:22px;height:22px;margin-top:2px;flex:none}
+.task .b{flex:1;min-width:0}
+.task .t{overflow-wrap:anywhere}
+.task.done .t{text-decoration:line-through;color:var(--mu)}
+.meta{font-size:.8rem;color:var(--mu);margin-top:2px}
+.dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:4px}
+.err{color:var(--hi);font-size:.9rem;min-height:1.2em}
+.empty{text-align:center;color:var(--mu);padding:24px 0}
+.stack{display:flex;flex-direction:column;gap:10px}
+</style>
+</head>
+<body>
+<div class="wrap" id="app"></div>
+<script src="/socket.io/socket.io.js"></script>
+<script src="api.js"></script>
+<script>
+const $=s=>document.querySelector(s), app=$("#app");
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const PC={high:"var(--hi)",medium:"var(--md)",low:"var(--lo)"};
+let user=api.me(),mode="login",filter="all",q="",editing=null;
+
+function renderAuth(err=""){
+  app.innerHTML=`<div class="card stack" style="margin-top:8vh">
+    <h1>TaskFlow</h1>
+    <div class="meta">${mode==="login"?"Sign in to see your tasks.":"Create an account to get started."}</div>
+    ${mode==="signup"?'<input id="n" placeholder="Name" autocomplete="name">':""}
+    <input id="e" type="email" placeholder="Email" autocomplete="email">
+    <input id="p" type="password" placeholder="Password" autocomplete="${mode==="login"?"current-password":"new-password"}">
+    <div class="err" id="err">${esc(err)}</div>
+    <button class="p" id="go">${mode==="login"?"Sign in":"Sign up"}</button>
+    <button class="g" id="sw">${mode==="login"?"Need an account? Sign up":"Have an account? Sign in"}</button>
+  </div>`;
+  $("#sw").onclick=()=>{mode=mode==="login"?"signup":"login";renderAuth()};
+  const go=async()=>{
+    try{
+      if(mode==="login")await api.login($("#e").value,$("#p").value);
+      else await api.register($("#n").value,$("#e").value,$("#p").value);
+      render();
+    }catch(e){$("#err").textContent=e.message}
+  };
+  $("#go").onclick=go;$("#p").onkeydown=e=>{if(e.key==="Enter")go()};
+}
+
+function render(){
+  user=api.me();
+  if(!user)return renderAuth();
+  const all=api.list();
+  const shown=all.filter(t=>(filter==="all"||(filter==="done")===t.done)&&t.title.toLowerCase().includes(q.toLowerCase()))
+    .sort((a,b)=>a.done-b.done||(a.due||"9").localeCompare(b.due||"9")||b.created-a.created);
+  const left=all.filter(t=>!t.done).length, today=new Date().toISOString().slice(0,10);
+  app.innerHTML=`
+  <div class="hdr"><div><h1>Hi, ${esc(user.name)}</h1><div class="meta">${left} open · ${all.length-left} done</div></div>
+    <button class="g" id="out">Sign out</button></div>
+  <div class="card stack">
+    <div class="row"><input id="nt" placeholder="New task…" maxlength="200"></div>
+    <div class="row"><select id="np"><option value="medium">Medium</option><option value="high">High</option><option value="low">Low</option></select>
+      <input id="nd" type="date" style="flex:0 1 160px"><button class="p" id="add" style="margin-left:auto">Add task</button></div>
+  </div>
+  <div class="tabs">${["all","active","done"].map(f=>`<button data-f="${f}" class="${filter===f?"on":""}">${f[0].toUpperCase()+f.slice(1)}</button>`).join("")}</div>
+  <input id="sq" placeholder="Search tasks" value="${esc(q)}" style="width:100%;margin-bottom:12px">
+  <div class="card">${shown.length?shown.map(t=>t.id===editing?editRow(t):taskRow(t,today)).join(""):'<div class="empty">No tasks here yet.</div>'}</div>`;
+  $("#out").onclick=()=>{api.logout()};
+  const add=()=>{const v=$("#nt").value.trim();if(!v)return;api.create(null,{title:v,priority:$("#np").value,due:$("#nd").value});$("#nt").value=""};
+  $("#add").onclick=add;$("#nt").onkeydown=e=>{if(e.key==="Enter")add()};
+  document.querySelectorAll("[data-f]").forEach(b=>b.onclick=()=>{filter=b.dataset.f;render()});
+  $("#sq").oninput=e=>{q=e.target.value;const p=e.target.selectionStart;render();const s=$("#sq");s.focus();s.setSelectionRange(p,p)};
+  document.querySelectorAll("[data-chk]").forEach(c=>c.onchange=()=>api.update(null,c.dataset.chk,{done:c.checked}));
+  document.querySelectorAll("[data-del]").forEach(b=>b.onclick=()=>api.remove(null,b.dataset.del));
+  document.querySelectorAll("[data-ed]").forEach(b=>b.onclick=()=>{editing=b.dataset.ed;render()});
+  document.querySelectorAll("[data-cancel]").forEach(b=>b.onclick=()=>{editing=null;render()});
+  document.querySelectorAll("[data-save]").forEach(b=>b.onclick=()=>{
+    const v=$("#et").value.trim();if(!v)return;
+    api.update(null,b.dataset.save,{title:v,priority:$("#ep").value,due:$("#ed").value});editing=null;render()});
+}
+const taskRow=(t,today)=>`<div class="task ${t.done?"done":""}">
+  <input type="checkbox" data-chk="${t.id}" ${t.done?"checked":""} aria-label="Mark done">
+  <div class="b"><div class="t">${esc(t.title)}</div>
+    <div class="meta"><span class="dot" style="background:${PC[t.priority]}"></span>${t.priority}${t.due?` · due ${esc(t.due)}${!t.done&&t.due<today?' <b style="color:var(--hi)">overdue</b>':""}`:""}</div></div>
+  <button class="g" data-ed="${t.id}">Edit</button><button class="g" data-del="${t.id}" aria-label="Delete">Delete</button></div>`;
+const editRow=t=>`<div class="task"><div class="b stack">
+  <input id="et" value="${esc(t.title)}" maxlength="200">
+  <div class="row"><select id="ep">${["high","medium","low"].map(p=>`<option ${p===t.priority?"selected":""}>${p}</option>`).join("")}</select>
+  <input id="ed" type="date" value="${esc(t.due||"")}" style="flex:0 1 160px">
+  <button class="p" data-save="${t.id}">Save</button><button class="g" data-cancel="1">Cancel</button></div></div></div>`;
+
+// Called by api.js whenever tasks change (your own actions or another device via WebSocket)
+api.onChange=()=>{
+  if(!api.me())return render();
+  if(editing)return;
+  const nt=$("#nt"),draft=nt?nt.value:"",had=nt&&document.activeElement===nt;
+  render();
+  if(draft){$("#nt").value=draft;if(had)$("#nt").focus()}
+};
+render();
+</script>
+</body>
+</html>
